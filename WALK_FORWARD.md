@@ -1,4 +1,4 @@
-# Seven expanding-window experiments on SPY
+# Seven expanding-window experiments on SPY, QQQ, IWM and GLD
 
 The experiment compares **plain**, **soft** and **hard** projections on the same
 full-history Transformer. It uses a 10-session history and 30 future sessions.
@@ -89,3 +89,48 @@ change results. Use the provider's data according to its terms.
   Circular blocks are paired within each fold. The primary length is 30
   sessions with 15 and 60 as sensitivity checks. Percentiles of 2,000
   replicates condition on the fitted models and observed folds.
+
+## Separate QQQ, IWM and GLD fits
+
+The following extension repeats the SPY design on three additional instruments.
+It uses each fund's own OHLCV series, scalers, validation set and weights.
+It is distinct from applying the original frozen SPY model to later bars.
+Use the four daily snapshots described in [EXTENSION.md](EXTENSION.md).
+The first available dates in these snapshots are 2000-01-03 for QQQ,
+2000-05-26 for IWM and 2004-11-18 for GLD. Each first close initializes
+relative targets. The seven test calendars agree with SPY. Do not backfill
+early history or pool rows across instruments.
+
+Run from the repository root after obtaining the snapshots. Use a clean
+output directory for each instrument. These commands use the same split,
+five seeds, two soft candidates and three heads as above. Set the device
+to cpu if needed. For a two-GPU run, apply the disjoint year assignments
+above to both fit and score. Complete both assignments before summarizing.
+
+```sh
+set -e
+for sym in QQQ IWM GLD
+do
+  dir="results/refit/$sym"
+  python -m src.walk_forward --symbol "$sym" --market results/market --out "$dir/fits" --device cuda
+  python -m src.walk_score --symbol "$sym" --market results/market --fits "$dir/fits" --out "$dir/results" --device cuda
+  python -m src.walk_summary --out "$dir/results"
+  python -m src.walk_checks --symbol "$sym" --market results/market --out "$dir/results"
+done
+python -m src.walk_panel --root results/refit
+```
+
+The new commands accept legacy SPY fits without a symbol field only for SPY.
+A score directory cannot contain prior scores for the same fold. Reconstruct
+statistics directly from saved scores by rerunning walk_summary for each
+instrument, followed by walk_panel. Neither command needs raw vendor files.
+
+The panel is an equal-weight average of three within-instrument contrasts
+over seven periods. SPY remains a separate reference. Both the forecast dates
+and the daily return dates must match across instruments for each period.
+Each bootstrap draw uses identical date indices across the three instruments
+within a period, then averages paired differences across instruments and
+periods before computing percentile limits. The panel/intervals.csv sign counts
+describe 21 instrument-period observations, which share calendar dates and
+overlapping training histories. Portfolio contrasts average separate
+period returns or drawdowns. They do not describe a multi-asset portfolio.

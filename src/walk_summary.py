@@ -59,6 +59,8 @@ def summarize_folds(root, years=YEARS):
     for year in years:
         folder = root / str(year)
         meta = json.loads((folder / "fold.json").read_text())
+        if folds and meta.get("symbol", "SPY") != folds[0].get("symbol", "SPY"):
+            raise ValueError("Cannot summarize folds from different assets")
         if meta["year"] != year or not (meta["train_last"] < meta["val_last"] < meta["first"]
                                        < meta["last"] < meta["last_target"] <= f"{year+1}-12-31"):
             raise ValueError(f"Invalid split for {year}")

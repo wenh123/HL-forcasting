@@ -11,11 +11,11 @@ import torch
 from . import config
 from .backtest import (backtest_plan_predhl_pure, compute_net_trade_returns,
                        equity_curve_from_trades, position_mask_from_trades)
-from .extension import distribution_check, origins, read_daily
+from .extension import ASSETS, distribution_check, origins, read_daily
 from .inference import enforce_ohlc_physical_constraints
 from .revision_common import H, SEEDS, price_metrics, test_origins
 from .summarize_extension import statistics
-from .walk_forward import L, YEARS, fold_data, make_decoder, predict_paths, select_soft
+from .walk_forward import L, YEARS, fold_data, make_decoder, predict_paths, select_soft, verify_fit
 
 HEADS = ("hard", "soft", "plain")
 RULES = ("predicted", "atr", "fixed", "filter")
@@ -80,11 +80,13 @@ def loss_series(prices, truth):
     return (np.abs(high - truth["aH"]) + np.abs(low - truth["aL"])).mean(axis=1) / 2
 
 
-def score_fold(year, fits, market, out, device):
-    data = fold_data(year)
+def score_fold(year, fits, market, out, device, symbol="SPY"):
+    data = fold_data(year, symbol, market)
     valid = test_origins(data, "val")
     root = fits / str(year)
     candidates = [json.loads((root / f"soft{w}-42/fit.json").read_text()) for w in ("05", "20")]
+    for info, kind in zip(candidates, ("soft05", "soft20")):
+        verify_fit(info, symbol, year, kind, 42)
     soft = select_soft(candidates)
     if json.loads((root / "selection.json").read_text())["soft"] != soft:
         raise ValueError("Validation choice changed")
@@ -95,8 +97,7 @@ def score_fold(year, fits, market, out, device):
         for seed in SEEDS:
             folder = root / f"{kind}-{seed}"
             info = json.loads((folder / "fit.json").read_text())
-            if (info["year"], info["kind"], info["seed"]) != (year, kind, seed):
-                raise ValueError(f"Wrong checkpoint in {folder}")
+            verify_fit(info, symbol, year, kind, seed)
             with np.load(folder / "validation.npz") as z:
                 np.testing.assert_array_equal(valid["dates"], z["dates"])
                 paths.append(z["prices"])
@@ -109,13 +110,14 @@ def score_fold(year, fits, market, out, device):
     dest.mkdir(parents=True, exist_ok=False)
     pd.DataFrame(val_rows).to_csv(dest / "validation.csv", index=False)
 
-    frame = read_daily(market, "SPY")
+    frame = read_daily(market, symbol)
     first, last = f"{year}-01-01", f"{year+1}-12-31"
     loader, bars, truth = origins(frame, L, data["sc"], first, last)
     period = frame[frame.Date.between(first, last)]
     np.testing.assert_array_equal(bars.Date, period.Date.iloc[:-H])
     np.testing.assert_array_equal(truth["aC"][:, -1], period.Close.iloc[H:])
-    meta = {"year": year, "first": str(bars.Date.min().date()), "last": str(bars.Date.max().date()),
+    meta = {"symbol": symbol, "year": year, "start": str(frame.Date.min().date()),
+            "first": str(bars.Date.min().date()), "last": str(bars.Date.max().date()),
             "last_target": str(period.Date.max().date()), "origins": len(bars), "soft": soft}
     for name in ("train", "val"):
         df = data[name + "_df"]
@@ -180,9 +182,10 @@ if __name__ == "__main__":
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--years", type=int, nargs="+", choices=YEARS, default=YEARS)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--symbol", choices=ASSETS, default="SPY")
     args = parser.parse_args()
     logging.disable(logging.INFO)
     torch.set_num_threads(2)
     for year in args.years:
         print(f"Scoring {year}", flush=True)
-        score_fold(year, args.fits, args.market, args.out, torch.device(args.device))
+        score_fold(year, args.fits, args.market, args.out, torch.device(args.device), args.symbol)

@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .extension import origins, read_daily
+from .extension import ASSETS, origins, read_daily
 from .extension_diagnostics import matched_exits
 from .inference import enforce_ohlc_physical_constraints
 from .summarize_extension import statistics
@@ -14,9 +14,9 @@ from .walk_forward import L, H, SEEDS, YEARS, fold_data
 from .walk_score import HEADS, RULES, ensembles, loss_series, vote_mask
 
 
-def check_fold(root, year, frame):
+def check_fold(root, year, frame, symbol, market):
     folder = root / str(year)
-    data = fold_data(year)
+    data = fold_data(year, symbol, market)
     _, bars, truth = origins(frame, L, data["sc"], f"{year}-01-01", f"{year+1}-12-31")
     errors = pd.read_csv(folder / "losses.csv")
     daily = pd.read_csv(folder / "daily.csv")
@@ -56,9 +56,9 @@ def check_fold(root, year, frame):
     return row, pairs.assign(year=year), pd.DataFrame(peaks)
 
 
-def check_walk(root, market, years=YEARS):
-    frame = read_daily(market, "SPY")
-    matched, trades, checks = zip(*(check_fold(root, y, frame) for y in years))
+def check_walk(root, market, years=YEARS, symbol="SPY"):
+    frame = read_daily(market, symbol)
+    matched, trades, checks = zip(*(check_fold(root, y, frame, symbol, market) for y in years))
     pd.DataFrame(matched).to_csv(root / "matched_folds.csv", index=False)
     pd.concat(trades, ignore_index=True).to_csv(root / "matched_exits.csv", index=False)
     pd.concat(checks, ignore_index=True).to_csv(root / "order_counts.csv", index=False)
@@ -68,6 +68,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--market", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--symbol", choices=ASSETS, default="SPY")
     args = parser.parse_args()
     logging.disable(logging.INFO)
-    check_walk(args.out, args.market)
+    check_walk(args.out, args.market, symbol=args.symbol)
