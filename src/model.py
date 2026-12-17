@@ -200,3 +200,21 @@ class DecoderOnlyTSModel(nn.Module):
                 seq = torch.cat([seq, y_emb], dim=1)
 
         return torch.stack(outs, dim=1)
+
+
+class OrderedReturns(nn.Module):
+    """Convert three logits to standardized relative H/L/C inside the decoder."""
+
+    def __init__(self, mean, scale):
+        super().__init__()
+        self.register_buffer("mean", mean)
+        self.register_buffer("scale", scale)
+        # Set initial log gaps near the average training distances to close.
+        gaps = torch.stack([mean[0] - mean[2], mean[2] - mean[1]])
+        self.register_buffer("gap_scale", gaps.clamp_min(1e-5) / math.log(2.))
+
+    def forward(self, z):
+        center = (z[..., 2] * self.scale[2] + self.mean[2]).clamp(-.25, .25)
+        gaps = (nn.functional.softplus(z[..., :2]) * self.gap_scale).clamp(1e-6, .25)
+        log_ratios = torch.stack([center + gaps[..., 0], center - gaps[..., 1], center], dim=-1)
+        return (torch.expm1(log_ratios) - self.mean) / self.scale

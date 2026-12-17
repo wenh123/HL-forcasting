@@ -210,6 +210,7 @@ def backtest_plan_predhl_pure(
     exit_where: str = EXIT_WHERE,
     boundary: str = "predicted", fixed_pct: float = 0.02,
     atr_mult: float = ATR_MULT_STOP,
+    eligible: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
     """Screen at forecast origin, then commit to a scheduled entry.
 
@@ -230,7 +231,11 @@ def backtest_plan_predhl_pure(
         atr = df["ATR"] if "ATR" in df else calc_atr(df)
     trades = []
     last_exit = -1
+    if eligible is not None and len(eligible) != len(P_raw_sig):
+        raise ValueError("Expected one eligibility flag per forecast origin")
     for i, path in enumerate(P_raw_sig):
+        if eligible is not None and not eligible[i]:
+            continue
         if not allow_overlap and i <= last_exit:
             continue
         highs, lows = path[:hold, idx_high], path[:hold, idx_low]

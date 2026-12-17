@@ -8,6 +8,11 @@ See [the protocol changes](REVISION_NOTES.md) before comparing results.
 See [the frozen extension](EXTENSION.md) for the later SPY evaluation, cross-instrument
 transfer, saved checkpoints and paired multi-seed comparisons.
 
+## Walk-forward evaluation
+
+See [the expanding-window protocol](WALK_FORWARD.md) for hard-constrained outputs,
+five-seed ensembles, majority voting, and the seven test periods from 2012 to 2025.
+
 ## Run the study
 
 Tested on Python 3.12, CPU. Use a clean virtual environment.
