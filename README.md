@@ -1,41 +1,79 @@
-# Analysis Utilities
+# SPY multi-step price forecasts and trading risk controls
 
-This repository provides selected Python utilities for organizing and analyzing experimental results from a time-series forecasting and backtesting study.
+This branch builds on `revision-eaai`. Run the Python modules below from the repository root.
+The old `main.ipynb` predates the full-history model. Its outputs and the files in
+`results_revised/` are historical. They do not describe the corrected execution rules.
+See [the protocol changes](REVISION_NOTES.md) before comparing results.
 
-The full training pipeline, proprietary feature construction, model architecture details, pretrained checkpoints, and complete trading strategy logic are omitted from the public version.
+## Run the study
 
-## Workflow Overview
+Tested on Python 3.12, CPU. Use a clean virtual environment.
 
-### Step 1: Data Loading and Preprocessing
+```sh
+python -m pip install -r requirements.txt
+python -m unittest -v
+python -m src.run_study validate --out results/validation
+python -m src.run_study evaluate --selection results/validation/selection.json --out results/selected
+```
 
-This step loads OHLCV-style time-series data, standardizes column names, cleans invalid records, prepares train/validation/test splits, and builds PyTorch dataloaders for downstream model evaluation.
+Each command needs a new output directory. Validation repeats the six Table 2 candidates
+on L=10, H=30, seed 42. For each model, early stopping uses teacher-forced validation
+regression loss. Across losses, compare autoregressive validation forecasts using
+the lowest raw ordering error rate, then lowest mean High/Low MAE, then smallest
+penalty. A remaining tie uses grid order. No trading results enter selection.
 
-Sensitive feature engineering and target construction details are omitted in the public version.
+Evaluation trains from scratch at L=10/60/90 and seeds 42/123/456/789/2024, using
+only dates common to all requested look-backs. It checks the selected data hash,
+split boundaries, horizon, beta and epoch budget. Omitting `--selection` runs the fixed
+paper specification (Smooth L1, beta 0.1, weight 0.2). Label it separately. All
+results on the previously examined test interval are exploratory.
 
-### Step 2: Model Architecture Placeholder
+## Other runs
 
-This step represents the decoder-only time-series forecasting model used in the original research.
+```sh
+# Fixed paper hyperparameters with the corrected backtest and three trigger delays
+python -m src.run_study evaluate --lookbacks 10 --triggers 3 1 2 --out results/fixed
 
-The detailed model architecture, positional encoding design, decoder block implementation, and autoregressive prediction logic are omitted in the public version.
+# Match all three neural architectures and compare envelope rules
+python -m src.run_study evaluate --selection results/validation/selection.json \
+  --models decoder encdec itrans --envelopes --out results/architectures
 
-### Step 3: Transformer Decoder Model
+# Small end-to-end check only. Do not report as research results.
+python -m src.run_study evaluate --lookbacks 10 --seeds 42 --epochs 1 --draws 50 --out results/check
 
-This step indicates the use of a Transformer-decoder-based forecasting structure in the original experimental pipeline.
+# Forecast-only tables with the original fixed hyperparameters and common dates
+python -m src.run_arch_comparison
+python -m src.run_ablations
+```
 
-The public version does not include the full model implementation.
+The two forecast-only scripts write to `results_audit/` and retrain without private
+checkpoints. For a single saved model, `python -m src.train --models hl --pairs 10:30`
+followed by `python -m src.main` generates summary tables and plots. Only load
+trusted, locally generated scaler pickles. Keep each training dataset and checkpoint
+directory together.
 
-### Step 4: Pretrained Artifact Loading
+For other series use `--csv PATH` with pipe-separated Date, Open, High, Low, Close,
+Volume and raw prices. To freeze calendar boundaries, supply the same
+`--split-dates TRAIN_END VAL_END` in both stages (ISO dates, inclusive).
+Use new output folders for each series or chronological fold. Check common dates
+before comparing separate runs. The included SPY file contains no dividend data.
 
-This step represents the loading of pretrained model artifacts, scalers, checkpoints, and evaluation dataloaders.
+## Reading the outputs
 
-Model files, checkpoint paths, scaler objects, and reconstruction details are omitted in the public version.
-
-### Step 5: Backtesting and Performance Evaluation
-
-This step provides selected utilities for backtesting analysis, equity curve construction, performance metric calculation, trade summary generation, and result visualization.
-
-The complete trading strategy logic, key parameters, experimental settings, and attribution analysis are omitted in the public version.
-
-## Notes
-
-This repository is intended for academic demonstration and result-analysis reference only. It is not a complete reproduction package and should not be treated as a ready-to-run trading or forecasting system.
+- `validation.csv` and `selection.json` record the candidate scores and selected setting.
+- `forecasts.csv` records raw errors, range-width and path-extrema errors, parameter
+  count, timing, ordering violations and envelope changes. The persistence benchmark
+  repeats the origin H/L/C. The paired MAE interval uses per-origin model minus
+  persistence H/L absolute errors averaged over all 30 horizons.
+- `trading.csv` and `trading_summary.csv` show each run and mean/sample SD across seeds.
+  `forecast_summary.csv` summarizes forecast metrics. Seed SD describes training
+  variation on one realized price history.
+- Under each model, envelope, period and trigger day, inspect `trades.csv` (if any),
+  `daily_returns.csv`, `regimes.csv`, `costs.csv` and `paired_ci.csv`.
+  Returns in the daily file are fractions. Trade returns and summary returns are percent.
+  The paired file reports G3 minus each control, per seed and signal. Negative absolute
+  drawdown difference favors G3. Intervals are descriptive 95% circular block bootstrap
+  percentiles (30 trading days, 1,000 draws by default). A zero-volatility resample
+  leaves the Sharpe interval undefined. Shorter periods than the block have no interval.
+- Vary `--block`, `--draws`, `--costs 0.5 2 5 10` (per-side bps), and `--priority tp`
+  for sensitivity checks. Use `--help` for all options.

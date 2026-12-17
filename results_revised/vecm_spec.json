@@ -1,0 +1,12 @@
+{
+ "variables": "log High, log Low, log Close",
+ "sample": "training split only",
+ "train_start": "2000-01-04",
+ "train_end": "2017-12-26",
+ "n_train": 4524,
+ "k_ar_diff_AIC": 9,
+ "johansen_trace_rank_5pct": 2,
+ "coint_rank_used": 2,
+ "deterministic": "co (constant outside the cointegration relation)",
+ "recursion_check_max_abs_err": 2.6645352591003757e-15
+}
