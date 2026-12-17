@@ -5,6 +5,9 @@ The old `main.ipynb` predates the full-history model. Its outputs and the files 
 `results_revised/` are historical. They do not describe the corrected execution rules.
 See [the protocol changes](REVISION_NOTES.md) before comparing results.
 
+See [the frozen extension](EXTENSION.md) for the later SPY evaluation, cross-instrument
+transfer, saved checkpoints and paired multi-seed comparisons.
+
 ## Run the study
 
 Tested on Python 3.12, CPU. Use a clean virtual environment.
