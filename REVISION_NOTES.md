@@ -13,5 +13,9 @@ This branch contains the revised source code and evaluation results prepared for
   - `RESULTS_REVISED_REPORT.md`: full report, including the MSE vs SmoothL1 comparisons, the λ sweep, and 5-seed statistics.
   - `forecast_metrics_test.csv`, `backtest_summary_all.csv`, `regime_breakdown_all.csv`.
   - `multiseed_L10_L60_L90_summary.csv` (and `multiseed_L10_L60_L90_all_seeds.csv`): 5-seed statistics (seeds 42, 123, 456, 789, 2024).
+- Section 4.1.2 architecture comparison (SPY, L in {10, 60, 90}, H = 30, seeds 42, 123, 456, 789, 2024): `src/revision_common.py` and `src/run_arch_comparison.py` compare `VECM`, `Encoder-Decoder Transformer`, `iTransformer`, and `Decoder-Only Transformer`. Results: `results_revised/arch_comparison_5seed.csv`, `results_revised/arch_comparison_summary.csv`, and `results_revised/vecm_spec.json` (VECM is deterministic, so one row per L).
+- Section 4.3 ablations of the revised full-history decoder-only Transformer, same L/H/seeds: `src/run_ablations.py` (shared helpers in `src/revision_common.py`).
+  - Geometric vs raw OHLCV: `results_revised/ablation_geometry_5seed.csv` and `results_revised/ablation_geometry_summary.csv`.
+  - Joint H/L/C vs Close-only: `results_revised/ablation_hl_vs_close_5seed.csv` and `results_revised/ablation_hl_vs_close_summary.csv`.
 
 Model checkpoints (`.pt`, `.pkl`) are not included in this branch.
