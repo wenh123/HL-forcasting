@@ -1,14 +1,13 @@
 """Section 4.3 re-run: two ablations of the revised full-history decoder-only Transformer on SPY,
 L in {10, 60, 90}, H = 30, seeds 42/123/456/789/2024, test-set 30-step autoregressive forecasts.
 
-  4.3.1 geometric inputs: Proposed (y1..y4 + log volume, SmoothL1(0.1) + lambda=0.2; verified
-        checkpoints reused) vs Baseline (raw Open/High/Low/Close/log-volume inputs, z-scored on
+  4.3.1 geometric inputs: Proposed (y1..y4 + log volume, SmoothL1(0.1) + lambda=0.2; trained from scratch) vs Baseline (raw Open/High/Low/Close/log-volume inputs, z-scored on
         the training split, same model/objective, trained here).
-  4.3.2 joint High/Low/Close targets (verified checkpoints) vs a Close-only target (d_out=1,
+  4.3.2 joint High/Low/Close targets vs a Close-only target (d_out=1,
         SmoothL1(0.1), no structural penalty since it has no High/Low outputs, trained here);
         paired Close-channel price errors, Delta = Close-only - Joint (positive favors joint).
 
-    /workspace/hl_venv/bin/python src/run_ablations.py
+    python src/run_ablations.py
 """
 import sys
 from pathlib import Path
@@ -18,7 +17,7 @@ import pandas as pd
 
 from src.revision_common import LS, ROOT, SEEDS, run_pool, summarize
 
-OUT = ROOT / "results_revised"
+OUT = ROOT / "results_audit"
 GEO_M = ["HgeL_pct", "CinLH_pct", "LER_raw_pct", "High_MAE", "Low_MAE", "Close_MAE",
          "High_RMSE", "Low_RMSE", "Close_RMSE"]
 

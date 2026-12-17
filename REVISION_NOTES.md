@@ -1,3 +1,37 @@
+# Updated evaluation protocol
+
+- Signals are committed after the forecast-origin close. Scheduled entry stays at
+  the future close. The *buffered* model prices must bracket the known origin
+  close for Filter, Fixed, ATR and PredHL Pure. An unexpected fill outside the
+  range stays on the books. Close and HL remain unscreened controls.
+- Forecast index zero means tomorrow. For a close entry at step e and planned
+  exit at step x, predicted bounds use steps e+1 through x inclusive. Invalid
+  or same-day plans are skipped. Candidates are ignored while a plan is pending
+  or invested. The next forecast origin is the session after sale.
+- Filter uses only the eligibility screen. Fixed uses ±2% of fill price.
+  ATR uses ±2 times the trailing 14-session mean true range at origin,
+  centered on the fill. PredHL Pure uses the forecast high/low extrema
+  with 10 bps inward buffers. These are fixed controls, not tuned optima.
+- Trigger day 3 means first check on entry+3. It does not extend the planned
+  exit. Check gaps at the open first. For intraday double touches use stop
+  first by default. Otherwise exit at the scheduled close or liquidate at
+  the last evaluation close if sooner. Daily bars cannot resolve intraday order.
+- HLC repair includes the predicted close only. The optional origin-open
+  envelope replicates the old anchor for sensitivity analysis. Raw metrics
+  always precede repair. Trading rules are the corrected rules in all variants.
+- Each period starts flat with 100,000 USD and no overlapping positions.
+  Use 0.5 bps slippage per side, no fees, zero cash yield and price returns
+  excluding distributions. Buy-and-hold is the gross first-to-last close change.
+  The 2022 scenario is a subset of the test period and starts flat too.
+- Full runs on the bundled data share 852 forecast origins from 2022-03-11
+  through 2025-08-04 across L=10/60/90. Each forecast needs 30 subsequent
+  price observations for scoring. Those target bars after the final origin
+  are excluded from the trading calendar. A single L=10 run has 932 origins.
+- The selection rule and backtest changes were developed after the original
+  study. A new independent holdout would be required for confirmatory claims.
+
+---
+
 # Revision notes — EAAI revision (branch revision-eaai)
 
 This branch contains the revised source code and evaluation results prepared for the EAAI revision. `main` is unchanged.

@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from .inference import calc_atr
 from .config import (
     ATR_MULT_STOP,
     EXIT_WHERE,
@@ -90,8 +91,9 @@ def backtest_plan_close_only(
 
         entry_idx = i + k_entry
         exit_idx = i + k_exit
-        if entry_idx >= n:
-            break
+        if entry_idx >= n - 1 or exit_idx <= entry_idx:
+            i += 1
+            continue
 
         last_idx = min(i + hold, n - 1)
         exit_idx = min(exit_idx, last_idx)
@@ -161,8 +163,9 @@ def backtest_plan_hl_only(
 
         entry_idx = i + k_entry
         exit_idx = i + k_exit
-        if entry_idx >= n:
-            break
+        if entry_idx >= n - 1 or exit_idx <= entry_idx:
+            i += 1
+            continue
 
         last_idx = min(i + hold, n - 1)
         exit_idx = min(exit_idx, last_idx)
@@ -205,145 +208,105 @@ def backtest_plan_predhl_pure(
     sl_buffer_bps: float = SL_BUFFER_BPS,
     same_day_priority: str = SAME_DAY_PRIORITY,
     exit_where: str = EXIT_WHERE,
+    boundary: str = "predicted", fixed_pct: float = 0.02,
+    atr_mult: float = ATR_MULT_STOP,
 ) -> pd.DataFrame:
-    df = df.reset_index(drop=True).copy()
-    n = len(df)
+    """Screen at forecast origin, then commit to a scheduled entry.
+
+    All four policies use identical candidate eligibility. min_hold_days is the
+    first trigger offset, never a reason to extend the planned holding period.
+    """
+    if mode not in ("sell_at_peak", "trough_then_peak") or same_day_priority not in ("sl", "tp"):
+        raise ValueError("Unknown signal or double-touch rule")
+    if boundary not in ("predicted", "filter", "fixed", "atr"):
+        raise ValueError("Unknown boundary policy")
+    if min_hold_days < 1 or not 1 <= entry_lag <= hold <= P_raw_sig.shape[1]:
+        raise ValueError("Invalid holding or forecast horizon")
+    if not (0 < fixed_pct < 1 and atr_mult > 0 and
+            0 <= tp_buffer_bps < 10000 and 0 <= sl_buffer_bps < 10000):
+        raise ValueError("Invalid barrier settings")
+    df = df.reset_index(drop=True)
+    if boundary == "atr":
+        atr = df["ATR"] if "ATR" in df else calc_atr(df)
     trades = []
-    i = 0
     last_exit = -1
-    skipped_no_signal = 0
-
-    while i < n - 1:
-        if not allow_overlap and last_exit >= 0 and i <= last_exit:
-            i = last_exit + 1
+    for i, path in enumerate(P_raw_sig):
+        if not allow_overlap and i <= last_exit:
             continue
-        if i >= len(P_raw_sig):
-            break
-
+        highs, lows = path[:hold, idx_high], path[:hold, idx_low]
         if mode == "sell_at_peak":
             k_entry = entry_lag
-            k_exit_plan = min(int(np.argmax(P_raw_sig[i, :hold, idx_high])) + 1, hold)
+            k_exit = int(highs.argmax()) + 1
         else:
-            k_min = int(np.argmin(P_raw_sig[i, :hold, idx_low])) + 1
-            k_entry = max(k_min, entry_lag + 1)
-            if k_entry < hold:
-                window = P_raw_sig[i, k_entry:hold, idx_high]
-                k_exit_plan = min(k_entry + int(np.argmax(window)) + 1, hold)
-            else:
-                k_exit_plan = hold
-
-        entry_idx_plan = i + k_entry
-        exit_idx_plan = i + k_exit_plan
-        if entry_idx_plan >= n:
-            break
-
-        entry_bar = df.loc[entry_idx_plan]
-        entry_price = get_price(entry_bar, entry_where)
-
-        sub_start = max(0, k_entry - 1)
-        sub_end = min(k_exit_plan, hold)
-
-        if sub_start >= sub_end:
-            skipped_no_signal += 1
-            i += 1
-            continue
-
-        pred_high_max = float(np.max(P_raw_sig[i, sub_start:sub_end, idx_high]))
-        pred_low_min = float(np.min(P_raw_sig[i, sub_start:sub_end, idx_low]))
-
-        if pred_high_max <= entry_price:
-            skipped_no_signal += 1
-            i += 1
-            continue
-
-        if pred_low_min >= entry_price:
-            skipped_no_signal += 1
-            i += 1
-            continue
-
-        tp_price = pred_high_max * (1.0 - tp_buffer_bps / 1e4)
-        sl_price = pred_low_min * (1.0 + sl_buffer_bps / 1e4)
-
-        if tp_price <= sl_price:
-            skipped_no_signal += 1
-            i += 1
-            continue
-
-        executed = False
-        last_idx = min(i + hold, n - 1)
-        earliest_exit = min(last_idx, entry_idx_plan + min_hold_days)
-
-        for d in range(entry_idx_plan, last_idx + 1):
-            if d < earliest_exit:
+            k_entry = max(int(lows.argmin()) + 1, entry_lag + 1)
+            if k_entry >= hold:
                 continue
-            day_high = float(df.loc[d, "High"])
-            day_low = float(df.loc[d, "Low"])
-            hit_tp = day_high >= tp_price
-            hit_sl = day_low <= sl_price
-            if not (hit_tp or hit_sl):
-                continue
+            k_exit = k_entry + int(highs[k_entry:].argmax()) + 1
+        buy = i + k_entry
+        if k_entry >= k_exit or buy >= len(df) - 1:
+            continue
 
-            if hit_tp and hit_sl:
-                exit_price = sl_price if same_day_priority.lower() == "sl" else tp_price
-                reason = "PURE_SL_SAME" if same_day_priority.lower() == "sl" else "PURE_TP_SAME"
-            elif hit_tp:
-                exit_price = tp_price
-                reason = "PURE_TP"
-            else:
-                exit_price = sl_price
-                reason = "PURE_SL"
+        # Index 0 forecasts t+1. Only include days following entry through
+        # planned exit. Screening uses today's known close, never the fill.
+        target = highs[k_entry:k_exit].max() * (1 - tp_buffer_bps / 1e4)
+        stop = lows[k_entry:k_exit].min() * (1 + sl_buffer_bps / 1e4)
+        reference = df.at[i, "Close"]
+        if not stop < reference < target:
+            continue
 
-            trades.append(TradePlan(
-                entry_idx_plan, d, entry_bar["Date"], df.loc[d, "Date"],
-                float(entry_price), float(exit_price),
-                int(d - entry_idx_plan), hold, reason,
-                (exit_price / entry_price - 1.0) * 100.0
-            ).__dict__ | {
-                "pos_scale": 1.0,
-                "pred_tp_price": tp_price,
-                "pred_sl_price": sl_price,
-                "pred_tp_dist_pct": (tp_price / entry_price - 1.0) * 100.0,
-                "pred_sl_dist_pct": (sl_price / entry_price - 1.0) * 100.0,
-            })
-            last_exit = d
-            executed = True
-            break
+        entry_price = get_price(df.loc[buy], entry_where)
+        tp, sl = target, stop
+        if boundary in ("fixed", "atr"):
+            width = fixed_pct * entry_price if boundary == "fixed" else atr_mult * atr.iloc[i]
+            tp, sl = entry_price + width, entry_price - width
+        elif boundary == "filter":
+            tp = sl = np.nan
 
-        if not executed:
-            exit_idx = min(exit_idx_plan, last_idx)
-            exit_price = get_price(df.loc[exit_idx], exit_where)
-            trades.append(TradePlan(
-                entry_idx_plan, exit_idx, entry_bar["Date"], df.loc[exit_idx, "Date"],
-                float(entry_price), float(exit_price),
-                int(exit_idx - entry_idx_plan), hold, "PURE_NONE",
-                (exit_price / entry_price - 1.0) * 100.0
-            ).__dict__ | {
-                "pos_scale": 1.0,
-                "pred_tp_price": tp_price,
-                "pred_sl_price": sl_price,
-                "pred_tp_dist_pct": (tp_price / entry_price - 1.0) * 100.0,
-                "pred_sl_dist_pct": (sl_price / entry_price - 1.0) * 100.0,
-            })
-            last_exit = exit_idx
+        sell = min(i + k_exit, len(df) - 1)
+        price = get_price(df.loc[sell], exit_where)
+        reason = "PURE_NONE" if sell == i + k_exit else "PERIOD_END"
+        if boundary != "filter":
+            for day in range(buy + min_hold_days, sell + 1):
+                opening = df.at[day, "Open"]
+                if opening <= sl:
+                    price, reason = opening, "GAP_SL"
+                elif opening >= tp:
+                    price, reason = opening, "GAP_TP"
+                elif day == sell and exit_where == "open":
+                    break
+                else:
+                    hit_tp = df.at[day, "High"] >= tp
+                    hit_sl = df.at[day, "Low"] <= sl
+                    if hit_tp and hit_sl:
+                        price = sl if same_day_priority == "sl" else tp
+                        reason = "PURE_" + same_day_priority.upper() + "_SAME"
+                    elif hit_tp:
+                        price, reason = tp, "PURE_TP"
+                    elif hit_sl:
+                        price, reason = sl, "PURE_SL"
+                    else:
+                        continue
+                sell = day
+                break
 
-        i = last_exit if not allow_overlap else i + 1
+        trade = TradePlan(buy, sell, df.at[buy, "Date"], df.at[sell, "Date"],
+                          entry_price, float(price), sell - buy, hold, reason,
+                          (price / entry_price - 1) * 100)
+        trades.append(trade.__dict__ | {
+            "origin": df.at[i, "Date"], "reference": reference, "policy": boundary,
+            "planned_exit_step": k_exit, "first_trigger_idx": buy + min_hold_days,
+            "screen_tp": target, "screen_sl": stop, "pos_scale": 1.0,
+            "pred_tp_price": tp, "pred_sl_price": sl,
+            "pred_tp_dist_pct": (tp / entry_price - 1) * 100,
+            "pred_sl_dist_pct": (sl / entry_price - 1) * 100,
+        })
+        last_exit = sell
 
     out = pd.DataFrame(trades)
     if not out.empty:
         out["ret_mult"] = out["exit_price"] / out["entry_price"]
         out["cum_mult"] = out["ret_mult"].cumprod()
         out["win"] = (out["ret_pct"] > 0).astype(int)
-
-        print(f"\n[{mode}] === PredHL Pure 診斷 ===")
-        print(f"  有效交易筆數 : {len(out)}")
-        print(f"  跳過信號筆數 : {skipped_no_signal}（預測邊界不合理或子視窗退化）")
-        print(f"  Exit reason  :\n{out['reason'].value_counts().to_string()}")
-        print(f"  預測 TP 距離 : mean={out['pred_tp_dist_pct'].mean():.2f}%  "
-              f"median={out['pred_tp_dist_pct'].median():.2f}%")
-        print(f"  預測 SL 距離 : mean={out['pred_sl_dist_pct'].mean():.2f}%  "
-              f"median={out['pred_sl_dist_pct'].median():.2f}%")
-        print(f"  平均持有天數 : {out['holding_days'].mean():.1f}")
-
     return out
 
 
@@ -531,15 +494,10 @@ def collect_summary(
 ) -> List[Dict]:
     rows = []
     for K, trades in run_dict.items():
-        if trades is None or trades.empty:
-            perf = {"TotalReturn(%)": 0.0, "B&H(%)": 0.0, "CAGR(%)": 0.0,
-                    "Sharpe": 0.0, "Sortino": 0.0, "Calmar": 0.0, "MaxDrawdown(%)": 0.0}
-            summ = {"profit_factor": 0.0, "winrate_%": 0.0, "trades": 0, "avg_hold_days": 0.0}
-        else:
-            eq = equity_curve_from_trades(trades, full_price_df, INITIAL_CAPITAL, FEE_BPS, SLIPPAGE_BPS,
-                                           atr_series_entry, dyn_slip_bps_entry, dyn_slip_bps_exit)
-            perf = calculate_performance_metrics(eq, full_price_df, RISK_FREE_RATE)
-            summ = summarize_trades(trades, FEE_BPS, SLIPPAGE_BPS, dyn_slip_bps_entry, dyn_slip_bps_exit)
+        eq = equity_curve_from_trades(trades, full_price_df, INITIAL_CAPITAL, FEE_BPS, SLIPPAGE_BPS,
+                                      atr_series_entry, dyn_slip_bps_entry, dyn_slip_bps_exit)
+        perf = calculate_performance_metrics(eq, full_price_df, RISK_FREE_RATE)
+        summ = summarize_trades(trades, FEE_BPS, SLIPPAGE_BPS, dyn_slip_bps_entry, dyn_slip_bps_exit)
         row = {
             "Strategy": mode_name, "H": K,
             "TotalReturn(%)": perf["TotalReturn(%)"], "B&H(%)": perf["B&H(%)"],
@@ -741,3 +699,31 @@ def evaluate_regime_performance(
             "TimeInMarket(%)": round(100.0 * float(in_mkt[sel].mean()), 2) if len(sel) else 0.0,
         })
     return pd.DataFrame(rows)
+
+
+def block_indices(n, block, draws, seed=42):
+    """Circular blocks preserve dependence within each sampled date sequence."""
+    if not 1 <= block <= n or draws < 1:
+        raise ValueError("Invalid block length or sample count")
+    rng = np.random.default_rng(seed)
+    start = rng.integers(n, size=(draws, (n + block - 1) // block))
+    return ((start[..., None] + np.arange(block)) % n).reshape(draws, -1)[:, :n]
+
+
+def paired_ci(a, b, block=30, draws=1000, seed=42):
+    """Paired circular block bootstrap, rows = return, |MDD| (pp), Sharpe differences."""
+    if len(a) != len(b) or len(a) < 2:
+        raise ValueError("Expected two aligned return series")
+    idx = block_indices(len(a), block, draws, seed)
+
+    def statistics(r):
+        paths = np.cumprod(1 + r, axis=1)
+        peak = np.maximum(1, np.maximum.accumulate(paths, axis=1))
+        sd = r.std(axis=1, ddof=1)
+        sharpe = np.divide(r.mean(axis=1) * np.sqrt(252), sd,
+                           out=np.full(draws, np.nan), where=sd > 0)
+        return np.array([100 * (paths[:, -1] - 1), 100 * (1 - paths / peak).max(axis=1), sharpe])
+
+    delta = statistics(np.asarray(a)[idx]) - statistics(np.asarray(b)[idx])
+    # Leave the Sharpe interval undefined if any resample has zero volatility.
+    return np.quantile(delta, [.025, .975], axis=1).T

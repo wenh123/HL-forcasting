@@ -2,14 +2,14 @@
 Transformer on SPY, L in {10, 60, 90}, H = 30, seeds 42/123/456/789/2024, test-set
 30-step price-space errors (USD).
 
-    /workspace/hl_venv/bin/python src/run_arch_comparison.py
+    python src/run_arch_comparison.py
 
 Outputs:
-  results_revised/arch_comparison_5seed.csv     (one row per model x L x seed; VECM one row per L)
-  results_revised/arch_comparison_summary.csv   (mean / sample SD over seeds; VECM SD = 0)
-  results_revised/vecm_spec.json
-  /workspace/eaai_review/figures_261217/model_comparison_mae.png
-  /workspace/eaai_review/figures_261217/model_comparison_rmse.png
+  results_audit/arch_comparison_5seed.csv     (one row per model x L x seed; VECM one row per L)
+  results_audit/arch_comparison_summary.csv   (mean / sample SD over seeds; VECM SD = 0)
+  results_audit/vecm_spec.json
+  results_audit/figures/model_comparison_mae.png
+  results_audit/figures/model_comparison_rmse.png
 """
 import json
 import sys
@@ -22,8 +22,8 @@ import pandas as pd
 from src.revision_common import (H, LS, ROOT, SEEDS, build_data, price_metrics, run_pool,
                                  summarize, test_origins)
 
-OUT = ROOT / "results_revised"
-FIG = Path("/workspace/eaai_review/figures_261217")
+OUT = ROOT / "results_audit"
+FIG = Path("results_audit/figures")
 COLS = ["High", "Low", "Close"]
 METRICS = ["High_MAE", "Low_MAE", "Close_MAE", "AvgHL_MAE", "High_RMSE", "Low_RMSE",
            "Close_RMSE", "AvgHL_RMSE", "HgeL_pct", "CinLH_pct", "LER_raw_pct"]
@@ -61,7 +61,7 @@ def fit_vecm():
 
 def vecm_eval(A, c, p, L):
     data = build_data(L)
-    o = test_origins(data)
+    o = {k: v[max(LS) - L:] for k, v in test_origins(data).items()}
     logp = np.log(data["df"][COLS].to_numpy(np.float64))
     N = len(o["pos"])
     hist = np.stack([logp[o["pos"] - k] for k in range(p, -1, -1)], axis=1)   # (N, p+1, 3), last = origin
@@ -113,21 +113,13 @@ def main():
     logging.disable(logging.INFO)
     jobs = [(k, L, s) for k in ("decoder", "encdec", "itrans") for L in LS for s in SEEDS]
     neural = run_pool(jobs, workers=4, threads=2)
-    # the reused decoder-only numbers must equal the verified 5-seed CSV exactly
-    ref = pd.read_csv(OUT / "multiseed_L10_L60_L90_all_seeds.csv")
-    for r in neural:
-        if r["kind"] == "decoder":
-            x = ref[(ref.L == r["L"]) & (ref.seed == r["seed"])].iloc[0]
-            for a, b in [("High_MAE", "High_MAE_all"), ("Low_MAE", "Low_MAE_all"),
-                         ("Close_MAE", "Close_MAE_all"), ("LER_raw_pct", "test_AR_viol")]:
-                assert abs(r[a] - x[b]) < 1e-6, (r["L"], r["seed"], a, r[a], x[b])
     A, c, p, spec = fit_vecm()
     (OUT / "vecm_spec.json").write_text(json.dumps(spec, indent=1))
     vecm = [vecm_eval(A, c, p, L) for L in LS]
     df = pd.DataFrame(vecm + neural)
     df["model"] = df["kind"]
     df["model_name"] = df["model"].map(dict(MODELS))
-    keep = ["model", "model_name", "L", "H", "seed"] + METRICS + ["n_origins", "first_origin"]
+    keep = ["model", "model_name", "L", "H", "seed"] + METRICS + ["n_origins", "first_origin", "parameters", "train_s", "inference_s"]
     df = df[keep]
     order = {k: i for i, (k, _) in enumerate(MODELS)}
     df = df.sort_values(["L", "model"], key=lambda s: s.map(order) if s.name == "model" else s,

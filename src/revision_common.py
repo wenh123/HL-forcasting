@@ -10,14 +10,13 @@ price-space reconstruction used by struct_penalty_work/collect_multiseed.py
 the predicted close of step h-1).
 
 Job kinds (run_job):
-  decoder  -> reuse the verified 5-seed SmoothL1+lambda=0.2 HL checkpoints (no training)
+  decoder  -> train the full-history decoder from scratch
   encdec   -> Pre-LN encoder-decoder Transformer, capacity matched, trained here
   itrans   -> iTransformer (variate tokens, GAP over tokens, unified projection)
   raw      -> decoder-only, raw OHLCV inputs (geometric features removed)
   close    -> decoder-only, Close-only target (d_out=1), SmoothL1(beta=0.1), no penalty
 """
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -30,14 +29,13 @@ from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader
 
 ROOT = Path(__file__).resolve().parents[1]
-os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 
 from src import config  # noqa: E402
 from src.data import (OHLCVDataset, Scalers, add_relative_targets, apply_features,  # noqa: E402
                       apply_scalers, fit_scalers, load_ohlcv_csv, train_val_test_split)
 from src.model import DecoderOnlyTSModel, PositionalEncoding  # noqa: E402
-from src.train import CLOSE_COL, structural_penalty, train_one_model, y_scaler_stats  # noqa: E402
+from src.train import CLOSE_COL, train_one_model, y_scaler_stats  # noqa: E402
 
 H = 30
 LS = [10, 60, 90]
@@ -48,28 +46,17 @@ EPOCHS, PATIENCE, LR, BATCH = 40, 6, 1e-3, 64     # = src/train.py defaults
 D_MODEL, NHEAD, NUM_LAYERS, D_FF, DROPOUT = (config.MODEL_D_MODEL, config.MODEL_NHEAD,
                                              config.MODEL_NUM_LAYERS, config.MODEL_D_FF,
                                              config.MODEL_DROPOUT)
-RUN_DIR = ROOT / "results_revised" / "revision_runs"
-CKPT_OUT = ROOT / "revision_rerun_ckpt"
-SPW = ROOT / "struct_penalty_work"
+RUN_DIR = ROOT / "results_audit"
 RAW_X_COLS = ["Open", "High", "Low", "Close", "Volume"]
 
 
-def verified_hl_ckpt(L, seed):
-    """Checkpoint dirs used by collect_multiseed.py for the verified 5-seed results."""
-    if L == 10:
-        return SPW / "smoothl1_w0.2_seeds" / f"seed_{seed}" / "ckpt" / f"model_hl_L{L}_H{H}.pt"
-    if seed == 42:
-        return SPW / "smoothl1_w0.2_full" / "ckpt" / f"model_hl_L{L}_H{H}.pt"
-    return SPW / f"smoothl1_w0.2_seeds_L{L}" / f"seed_{seed}" / "ckpt" / f"model_hl_L{L}_H{H}.pt"
-
-
 # --------------------------------------------------------------------------- data
-def build_data(L, feature_mode="geometric"):
+def build_data(L, feature_mode="geometric", csv_path=config.CSV_PATH, date_splits=None):
     """Same steps as data.make_dataloaders(); feature_mode='raw' swaps inputs for raw OHLCV."""
-    df = load_ohlcv_csv(config.CSV_PATH)
+    df = load_ohlcv_csv(csv_path)
     df = add_relative_targets(df, base_col="Close", method="ratio")
     df = df.dropna(subset=["High_rel", "Low_rel", "Close_rel"]).reset_index(drop=True)
-    tr, va, te = train_val_test_split(df, 0.7, 0.15, None, L + H)
+    tr, va, te = train_val_test_split(df, 0.7, 0.15, date_splits, L + H)
     tr, va, te = apply_features(tr), apply_features(va), apply_features(te)
     sc = Scalers(StandardScaler(), target_mode="relative", relative_def="ratio", base_col="Close")
     sc.y_cols = ["High", "Low", "Close"]
@@ -96,9 +83,9 @@ def loaders(data, seed):
     return dl_tr, dl_va, dl_te
 
 
-def test_origins(data):
+def test_origins(data, split="test"):
     """Forecast-origin positions in the full df, origin closes, and actual 30-step paths."""
-    ds, df = data["ds_test"], data["df"]
+    ds, df = data["ds_" + split], data["df"]
     dates = ds.dates.iloc[list(ds.indices)]
     idx = {d: i for i, d in enumerate(df["Date"])}
     pos = np.array([idx[d] for d in dates])
@@ -140,6 +127,10 @@ def price_metrics(pH, pL, pC, o):
         r[f"{nm}_MAE"] = float(np.mean(np.abs(e)))
         r[f"{nm}_RMSE"] = float(np.sqrt(np.mean(e ** 2)))
     if pH is not None:
+        r["Width_MAE"] = float(np.abs((pH - pL) - (o["aH"] - o["aL"])).mean())
+        r["MaxHigh_MAE"] = float(np.abs(pH.max(1) - o["aH"].max(1)).mean())
+        r["MinLow_MAE"] = float(np.abs(pL.min(1) - o["aL"].min(1)).mean())
+        r["LastPeak_pct"] = float(100 * (pH.argmax(1) == H - 1).mean())
         r["AvgHL_MAE"] = 0.5 * (r["High_MAE"] + r["Low_MAE"])
         r["AvgHL_RMSE"] = 0.5 * (r["High_RMSE"] + r["Low_RMSE"])
         hl_bad = pH < pL
@@ -233,49 +224,61 @@ def predict_all(model, dl):
 
 
 # --------------------------------------------------------------------------- jobs
+def fit_model(kind, L, seed, data, epochs=EPOCHS, loss="smooth_l1", weight=STRUCT_WEIGHT):
+    """All architectures, including the proposed model, use the same training protocol."""
+    torch.manual_seed(seed)
+    d_in = len(data["sc"].x_cols)
+    if kind in ("decoder", "raw", "close"):
+        model = DecoderOnlyTSModel(d_in=d_in, d_out=1 if kind == "close" else 3,
+                                   d_model=D_MODEL, nhead=NHEAD, num_layers=NUM_LAYERS,
+                                   d_ff=D_FF, dropout=DROPOUT)
+    elif kind == "encdec":
+        model = EncDecTSModel(d_in=d_in)
+    elif kind == "itrans":
+        model = ITransformerTS(L, d_in=d_in)
+    else:
+        raise ValueError(kind)
+    info = {"parameters": sum(p.numel() for p in model.parameters() if p.requires_grad)}
+    dl_tr, dl_va, _ = loaders(data, seed)
+    device = torch.device("cpu")
+    started = time.perf_counter()
+    model, _ = train_one_model(
+        model, dl_tr, dl_va, device, epochs, LR, PATIENCE,
+        target_slice=CLOSE_COL if kind == "close" else None,
+        log_prefix=f"[{kind} L{L} s{seed}] ",
+        struct_weight=0.0 if kind == "close" else weight,
+        y_stats=None if kind == "close" else y_scaler_stats(data["sc"], device), info=info,
+        loss_fn=nn.SmoothL1Loss(beta=BETA) if loss == "smooth_l1" else nn.MSELoss())
+    info["train_s"] = time.perf_counter() - started
+    return model, info
+
+
+def forecast(model, data, split, common_L):
+    """Align forecast origins, not actual target days, across look-backs."""
+    ds = data["ds_" + split]
+    skip = common_L - ds.L
+    if not 0 <= skip < len(ds):
+        raise ValueError("Invalid common look-back or insufficient observations")
+    subset = torch.utils.data.Subset(ds, range(skip, len(ds)))
+    o = {k: v[skip:] for k, v in test_origins(data, split).items()}
+    pred = predict_all(model, DataLoader(subset, batch_size=BATCH))
+    paths = to_price(pred, data["sc"], o["b0"])
+    if any(not np.isfinite(p).all() for p in paths if p is not None):
+        raise ValueError("Nonfinite price forecasts")
+    return paths, o
+
+
 def run_job(kind, L, seed, threads=2):
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     out_json = RUN_DIR / f"{kind}_L{L}_s{seed}.json"
-    if out_json.exists():                     # idempotent: reuse finished runs
-        return json.loads(out_json.read_text())
     torch.set_num_threads(threads)
     t0 = time.time()
     data = build_data(L, "raw" if kind == "raw" else "geometric")
     sc = data["sc"]
-    d_in = len(sc.x_cols)
-    info = {}
-    if kind == "decoder":
-        dl_tr, dl_va, dl_te = loaders(data, seed)
-        model = DecoderOnlyTSModel(d_in=d_in, d_out=3, d_model=D_MODEL, nhead=NHEAD,
-                                   num_layers=NUM_LAYERS, d_ff=D_FF, dropout=DROPOUT)
-        model.load_state_dict(torch.load(verified_hl_ckpt(L, seed), map_location="cpu"))
-        info["ckpt"] = str(verified_hl_ckpt(L, seed).relative_to(ROOT))
-    else:
-        torch.manual_seed(seed)
-        d_out = 1 if kind == "close" else 3
-        if kind in ("raw", "close"):
-            model = DecoderOnlyTSModel(d_in=d_in, d_out=d_out, d_model=D_MODEL, nhead=NHEAD,
-                                       num_layers=NUM_LAYERS, d_ff=D_FF, dropout=DROPOUT)
-        elif kind == "encdec":
-            model = EncDecTSModel(d_in=d_in, d_out=3)
-        elif kind == "itrans":
-            model = ITransformerTS(L, d_in=d_in, d_out=3)
-        else:
-            raise ValueError(kind)
-        dl_tr, dl_va, dl_te = loaders(data, seed)
-        stats = y_scaler_stats(sc, torch.device("cpu"))
-        model, best_val = train_one_model(
-            model, dl_tr, dl_va, torch.device("cpu"), EPOCHS, LR, PATIENCE,
-            target_slice=CLOSE_COL if kind == "close" else None,
-            log_prefix=f"[{kind} L{L} s{seed}] ",
-            struct_weight=0.0 if kind == "close" else STRUCT_WEIGHT,
-            y_stats=None if kind == "close" else stats, info=info,
-            loss_fn=nn.SmoothL1Loss(beta=BETA))
-        CKPT_OUT.mkdir(parents=True, exist_ok=True)
-        torch.save(model.state_dict(), CKPT_OUT / f"{kind}_L{L}_H{H}_s{seed}.pt")
-    P = predict_all(model, dl_te)
-    o = test_origins(data)
-    pH, pL, pC = to_price(P, sc, o["b0"])
+    model, info = fit_model(kind, L, seed, data)
+    start = time.perf_counter()
+    (pH, pL, pC), o = forecast(model, data, "test", max(LS))
+    info["inference_s"] = time.perf_counter() - start
     res = {"kind": kind, "L": L, "H": H, "seed": seed, "x_cols": list(sc.x_cols)}
     res.update({k: (float(v) if isinstance(v, (int, float, np.floating)) else v) for k, v in info.items()})
     res.update(price_metrics(pH, pL, pC, o))
@@ -308,6 +311,6 @@ def summarize(df, group_cols, metric_cols):
         r["n_seeds"] = len(g)
         for m in metric_cols:
             r[f"{m}_mean"] = g[m].mean()
-            r[f"{m}_sd"] = g[m].std(ddof=1) if len(g) > 1 else 0.0
+            r[f"{m}_sd"] = g[m].std(ddof=1) if len(g) > 1 else np.nan
         rows.append(r)
     return pd.DataFrame(rows)

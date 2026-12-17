@@ -25,6 +25,9 @@ STRATEGY_NAMES = [
     "Close Peak", "Close Trough2Peak",
     "HL Peak", "HL Trough2Peak",
     "PredHL Pure Peak", "PredHL Pure Trough2Peak",
+    "Filter Peak", "Filter Trough2Peak",
+    "Fixed Peak", "Fixed Trough2Peak",
+    "ATR Peak", "ATR Trough2Peak",
 ]
 
 
@@ -128,26 +131,17 @@ def run_all_strategies(
                 entry_lag=entry_lag, min_hold_days=1, allow_overlap=allow_overlap,
                 idx_high=idx_high, idx_low=idx_low)
 
-        elif strategy_name == "PredHL Pure Peak":
-            results["PredHL Pure Peak"][K] = backtest_plan_predhl_pure(
-                pred_df, P_raw, hold=K, mode="sell_at_peak",
-                entry_where=entry_where, entry_lag=entry_lag,
-                min_hold_days=min_hold_days, allow_overlap=allow_overlap,
-                idx_high=idx_high, idx_low=idx_low,
-                tp_buffer_bps=tp_buffer_bps, sl_buffer_bps=sl_buffer_bps,
-                same_day_priority=same_day_priority, exit_where=exit_where)
-
-        elif strategy_name == "PredHL Pure Trough2Peak":
-            results["PredHL Pure Trough2Peak"][K] = backtest_plan_predhl_pure(
-                pred_df, P_raw, hold=K, mode="trough_then_peak",
-                entry_where=entry_where, entry_lag=entry_lag,
-                min_hold_days=min_hold_days, allow_overlap=allow_overlap,
-                idx_high=idx_high, idx_low=idx_low,
-                tp_buffer_bps=tp_buffer_bps, sl_buffer_bps=sl_buffer_bps,
-                same_day_priority=same_day_priority, exit_where=exit_where)
-
         else:
-            raise ValueError(f"Unknown strategy '{strategy_name}'")
+            policy, signal = strategy_name.rsplit(" ", 1)
+            boundary = "predicted" if policy == "PredHL Pure" else policy.lower()
+            results[strategy_name][K] = backtest_plan_predhl_pure(
+                pred_df, P_raw, hold=K, boundary=boundary,
+                mode="sell_at_peak" if signal == "Peak" else "trough_then_peak",
+                entry_where=entry_where, entry_lag=entry_lag,
+                min_hold_days=min_hold_days, allow_overlap=allow_overlap,
+                idx_high=idx_high, idx_low=idx_low,
+                tp_buffer_bps=tp_buffer_bps, sl_buffer_bps=sl_buffer_bps,
+                same_day_priority=same_day_priority, exit_where=exit_where)
 
     if run_all_for_stress:
         for K in holds:
@@ -178,12 +172,6 @@ def build_summary_df(
     if not summary_df.empty:
         summary_df = summary_df[[c for c in cols_order if c in summary_df.columns]]
 
-    if not summary_df.empty and "AvgHoldDays" in summary_df.columns:
-        short_hold = summary_df[summary_df["AvgHoldDays"] <= min_hold_days + 0.5]
-        if not short_hold.empty:
-            print("\n[INFO] 以下策略平均持有天數接近最短持有期，表示 TP/SL 在高波動期間快速觸發：")
-            print(short_hold[["Strategy", "H", "AvgHoldDays", "Sharpe", "Trades"]].to_string(index=False))
-
     return summary_df
 
 
@@ -194,7 +182,7 @@ def select_final_strategy(
     if eval_split == "val":
         if summary_df.empty:
             raise RuntimeError("[SELECTION] No strategies produced trades on validation split.")
-        valid_df = summary_df[summary_df["Strategy"].isin(valid_strategy_names)]
+        valid_df = summary_df[summary_df["Strategy"].isin(valid_strategy_names) & (summary_df["Trades"] > 0)]
         if valid_df.empty:
             raise RuntimeError("[SELECTION] No valid strategies found. Check VALID_STRATEGY_NAMES.")
         best_row = valid_df.sort_values(by=select_by, ascending=False).iloc[0]
@@ -247,7 +235,7 @@ def print_assumptions(holds, h_chosen, entry_lag, position_sizing, allow_overlap
     print(f" - ENTRY_LAG={entry_lag}  |  POSITION_SIZING={position_sizing}  |  ALLOW_OVERLAP={allow_overlap}")
     print(f" - G3 TP：子視窗 max(預測 High) × (1 - {tp_buffer_bps} bps)")
     print(f" - G3 SL：子視窗 min(預測 Low)  × (1 + {sl_buffer_bps} bps)")
-    print(f" - 注意：ATR 已完全移除，不作為任何 TP/SL 依據")
+    print(f" - 注意：Filter、Fixed、ATR 與 G3 共用預測起點的進場篩選")
 
 
 def print_performance_report(summary_df: pd.DataFrame, winrate_summary: pd.DataFrame, eval_split: str):
@@ -333,9 +321,17 @@ def print_signal_and_riskctrl_attribution(summary_df: pd.DataFrame, holds):
         summary_df,
         [("PredHL Pure Peak", "HL Peak", "Peak"),
          ("PredHL Pure Trough2Peak", "HL Trough2Peak", "Trough2Peak")],
-        title="步驟 B→C：風控貢獻（HL signal 固定，加入 PredHL TP/SL）",
+        title="步驟 B→C：進場篩選及預測停利停損的合併效果",
         col_a_label="PredHL Pure（G3）", col_b_label="HL 無風控（G2）", holds=holds,
     )
+    for control in ("Filter", "Fixed", "ATR"):
+        print_delta_table(
+            summary_df,
+            [(f"PredHL Pure {mode}", f"{control} {mode}", mode)
+             for mode in ("Peak", "Trough2Peak")],
+            title="相同進場篩選下的出場規則比較",
+            col_a_label="PredHL Pure", col_b_label=control, holds=holds,
+        )
     print_delta_table(
         summary_df,
         [("PredHL Pure Peak", "Close Peak", "Peak"),
@@ -449,7 +445,7 @@ def plot_three_stage_attribution(
 
     print(f"\n[FINAL COMPARISON] Peak H={K_plot}")
     print(f"{'Metric':<20} {'A.Close Peak':>16} {'B.HL Peak':>16} {'C.PredHL Pure':>16}"
-          f"  {'B-A(Signal)':>12} {'C-B(RiskCtrl)':>14} {'C-A(Total)':>12}")
+          f"  {'B-A(Signal)':>12} {'C-B(Combined)':>14} {'C-A(Total)':>12}")
     print("-" * 114)
 
     for metric, vals in [

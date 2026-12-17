@@ -5,6 +5,7 @@ script code against global variables; here it's wrapped in functions so it
 can be called explicitly once the rest of the pipeline is wired up.
 """
 import pickle
+from pathlib import Path
 from typing import Dict, Tuple
 
 import torch
@@ -38,11 +39,13 @@ def load_pretrained_artifacts(ckpt_dir: str = CKPT_DIR):
             d_ff=MODEL_D_FF, dropout=MODEL_DROPOUT,
         )
         ckpt_path = f"{ckpt_dir}/model_hl_L{L}_H{H}.pt"
-        model.load_state_dict(torch.load(ckpt_path, map_location="cpu"))
+        model.load_state_dict(torch.load(ckpt_path, map_location="cpu", weights_only=True))
         model.eval()
         global_models[(L, H)] = model
         print(f"[LOAD] HL model L={L}, H={H} ✓")
 
+    if not (Path(ckpt_dir) / "scalers_close.pkl").exists():
+        return global_models, global_scalers, {}, {}
     with open(f"{ckpt_dir}/scalers_close.pkl", "rb") as f:
         global_scalers_close: Dict[LHKey, Scalers] = pickle.load(f)
 
@@ -55,7 +58,7 @@ def load_pretrained_artifacts(ckpt_dir: str = CKPT_DIR):
             d_ff=MODEL_D_FF, dropout=MODEL_DROPOUT,
         )
         ckpt_path = f"{ckpt_dir}/model_close_L{L}_H{H}.pt"
-        model_c.load_state_dict(torch.load(ckpt_path, map_location="cpu"))
+        model_c.load_state_dict(torch.load(ckpt_path, map_location="cpu", weights_only=True))
         model_c.eval()
         global_models_close[(L, H)] = model_c
         print(f"[LOAD] Close model L={L}, H={H} ✓")
@@ -73,7 +76,7 @@ def rebuild_evaluation_dataloaders(global_scalers: Dict[LHKey, Scalers],
     for (L, H) in global_scalers.keys():
         _, dl_val, dl_test, _ = make_dataloaders(
             csv_path, L=L, H=H, batch_size=64,
-            date_splits=date_splits,
+            date_splits=date_splits, fitted_scalers=global_scalers[(L, H)],
             target_mode="relative", relative_def="ratio"
         )
         global_dl_val[(L, H)] = dl_val

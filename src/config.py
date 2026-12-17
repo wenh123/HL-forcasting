@@ -3,6 +3,7 @@
 Split out of main.ipynb (#step 0 and the config block at the top of #step4).
 """
 import logging
+from pathlib import Path
 import warnings
 
 import matplotlib
@@ -11,7 +12,7 @@ import torch
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-CSV_PATH = "data/DecorderOnlyS&P.csv"
+CSV_PATH = str(Path(__file__).resolve().parents[1] / "DecorderOnlyS&P.csv")
 CKPT_DIR = "model_checkpoints"
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -87,7 +88,7 @@ VALID_STRATEGY_NAMES = {
 }
 
 # --- Out-of-sample stress window ---
-OOS_STRESS_TEST = True
+OOS_STRESS_TEST = False
 OOS_START = "2022-01-03"
 OOS_END = "2022-10-12"
 

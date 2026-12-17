@@ -2,7 +2,6 @@
 
 Split out of main.ipynb (#step1).
 """
-import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -23,12 +22,14 @@ def load_ohlcv_csv(path: str, add_tech_indicators: bool = False) -> pd.DataFrame
     alias_map = {
         "date": "Date", "timestamp": "Date", "time": "Date",
         "open": "Open", "high": "High", "low": "Low",
-        "close": "Close", "adj close": "Close", "adj_close": "Close", "adjclose": "Close",
+        "close": "Close",
         "volume": "Volume", "vol": "Volume",
     }
     lower_to_orig = {c.lower(): c for c in df.columns}
     rename_dict = {lower_to_orig[k]: v for k, v in alias_map.items() if k in lower_to_orig}
     df = df.rename(columns=rename_dict)
+    # Exclude vendor extras (including adjusted prices and any forward labels).
+    df = df.loc[:, df.columns.isin(alias_map.values())].copy()
 
     need = ["Date", "Open", "High", "Low", "Close"]
     missing = [c for c in need if c not in df.columns]
@@ -280,7 +281,7 @@ def train_val_test_split(df: pd.DataFrame, train_ratio=0.7, val_ratio=0.15,
 def make_dataloaders(csv_path: str, L: int, H: int, batch_size=64, num_workers=None,
                       add_tech_indicators=False, date_splits=None,
                       target_mode: str = "relative",
-                      relative_def: str = "ratio"):
+                      relative_def: str = "ratio", fitted_scalers=None):
 
     df = load_ohlcv_csv(csv_path, add_tech_indicators=add_tech_indicators)
 
@@ -295,30 +296,26 @@ def make_dataloaders(csv_path: str, L: int, H: int, batch_size=64, num_workers=N
     val_df = apply_features(val_df)
     test_df = apply_features(test_df)
 
-    scalers = Scalers(StandardScaler(), target_mode=target_mode, relative_def=relative_def, base_col="Close")
-    scalers.y_cols = ["High", "Low", "Close"]
-
-    scalers = fit_scalers(train_df, scalers)
+    scalers = fitted_scalers
+    if scalers is None:
+        scalers = Scalers(StandardScaler(), target_mode=target_mode, relative_def=relative_def)
+        scalers = fit_scalers(train_df, scalers)
+        scalers.train_minmax = {
+            col: (float(train_df[col].min()), float(train_df[col].max())) for col in ("High", "Low")
+        }
+    elif scalers.target_mode != target_mode or scalers.relative_def != relative_def:
+        raise ValueError("Incompatible checkpoint target scaling")
 
     X_train, Y_train = apply_scalers(train_df, scalers)
     X_val, Y_val = apply_scalers(val_df, scalers)
     X_test, Y_test = apply_scalers(test_df, scalers)
-
-    scalers.train_minmax = {
-        "High": (float(train_df["High"].min()), float(train_df["High"].max())),
-        "Low": (float(train_df["Low"].min()), float(train_df["Low"].max()))
-    }
-    scalers.dataset_minmax = {
-        "High": (float(df["High"].min()), float(df["High"].max())),
-        "Low": (float(df["Low"].min()), float(df["Low"].max()))
-    }
 
     ds_train = OHLCVDataset(X_train, Y_train, L, H, dates=train_df["Date"])
     ds_val = OHLCVDataset(X_val, Y_val, L, H, dates=val_df["Date"])
     ds_test = OHLCVDataset(X_test, Y_test, L, H, dates=test_df["Date"])
 
     if num_workers is None:
-        num_workers = min(os.cpu_count() or 1, 4)
+        num_workers = 0
     bs = min(batch_size, len(ds_train)) if len(ds_train) > 0 else 1
     pin = torch.cuda.is_available()
 

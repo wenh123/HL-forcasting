@@ -11,6 +11,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 
+from .data import load_ohlcv_csv
 from .config import ATR_N, SLIPPAGE_BPS_BASE, SLIPPAGE_BPS_K_ATR
 
 
@@ -69,11 +70,13 @@ def dynamic_slippage_bps(atr_series: pd.Series, close_series: pd.Series) -> pd.S
 
 def enforce_ohlc_physical_constraints(
     high: np.ndarray, low: np.ndarray,
-    close: np.ndarray, open_: np.ndarray
+    close: np.ndarray, open_: Optional[np.ndarray] = None
 ):
     H = np.asarray(high, dtype=np.float64)
     L = np.asarray(low, dtype=np.float64)
     C = np.asarray(close, dtype=np.float64)
+    if open_ is None:
+        return np.maximum(H, C), np.minimum(L, C), C
     O = np.asarray(open_, dtype=np.float64)
     if O.ndim == 2 and O.shape[1] == 1:
         O = np.repeat(O, C.shape[1], axis=1)
@@ -132,7 +135,7 @@ def inverse_close_block(y_z: np.ndarray, sc, base0: np.ndarray) -> np.ndarray:
 
 
 def compute_val_loss(model, dl_val, device: torch.device) -> float:
-    """Teacher-forced MSE of `model` against dl_val, matching train.py's training objective."""
+    """Teacher-forced MSE of `model` against dl_val, a common selection metric across losses."""
     model = model.to(device)
     model.eval()
     loss_fn = nn.MSELoss()
@@ -167,12 +170,9 @@ def select_model(
     max_hold = max(holds)
     all_H = sorted(set(H_ for _, H_ in global_models.keys()))
     qualifying_H = [h for h in all_H if h >= max_hold]
-    if qualifying_H:
-        H_CHOSEN = min(qualifying_H)
-    else:
-        H_CHOSEN = max(all_H)
-        print(f"[WARN] 沒有 H >= {max_hold} 的模型，退而使用 H={H_CHOSEN} 中最佳的 L；"
-              f"請確認 HOLDS={holds} 不超過模型 H={H_CHOSEN}。")
+    if not qualifying_H:
+        raise ValueError(f"No forecast covers the requested holding window of {max_hold} days")
+    H_CHOSEN = min(qualifying_H)
 
     L_candidates = sorted(L_ for (L_, H_) in global_models.keys() if H_ == H_CHOSEN)
     if len(L_candidates) == 1:
@@ -183,24 +183,16 @@ def select_model(
         for L_ in L_candidates:
             dl_v = global_dl_val.get((L_, H_CHOSEN)) if global_dl_val else None
             if dl_v is None:
-                continue
+                raise ValueError(f"Missing validation data for L={L_}")
+            # Compare on identical validation dates, even with different L.
+            start = max(L_candidates) - L_
+            subset = torch.utils.data.Subset(dl_v.dataset, range(start, len(dl_v.dataset)))
+            dl_v = torch.utils.data.DataLoader(subset, batch_size=dl_v.batch_size)
             val_losses[L_] = compute_val_loss(global_models[(L_, H_CHOSEN)], dl_v, device)
-        if val_losses:
-            L_CHOSEN = min(val_losses, key=val_losses.get)
-            print(f"[INFO] Model selection by validation-set MSE across L for H={H_CHOSEN}:")
-            for L_ in sorted(val_losses):
-                marker = "  <== chosen" if L_ == L_CHOSEN else ""
-                print(f"    L={L_:4d}  val_loss={val_losses[L_]:.6f}{marker}")
-        else:
-            L_CHOSEN = L_candidates[0]
-            print(f"[WARN] 找不到 H={H_CHOSEN} 的驗證集 dataloader，退而使用最小 L={L_CHOSEN}。")
+        L_CHOSEN = min(val_losses, key=val_losses.get)
+        print(f"[INFO] Common-date validation MSE: {val_losses}")
 
     print(f"[INFO] Using model: L={L_CHOSEN}, H={H_CHOSEN}; HOLDS={holds}")
-
-    for K in holds:
-        if K > H_CHOSEN:
-            print(f"[WARN] HOLDS 中的 K={K} 超過模型 H={H_CHOSEN}，"
-                  f"超出部分的預測步數不存在，策略結果不可信。請調整 HOLDS。")
 
     model = global_models[(L_CHOSEN, H_CHOSEN)].to(device).eval()
     scalers = global_scalers[(L_CHOSEN, H_CHOSEN)]
@@ -221,11 +213,8 @@ def run_inference(
     atr_n: int, cost_model: str,
     oos_stress_test: bool, oos_start: str, oos_end: str,
 ) -> Tuple[pd.DataFrame, np.ndarray, np.ndarray, int, int, pd.Series, Optional[pd.Series], Optional[pd.Series]]:
-    try:
-        full_df = pd.read_csv(csv_path, sep="|")
-    except Exception:
-        full_df = pd.read_csv(csv_path)
-    full_df = standardize_ohlcv_cols(full_df)
+    full_df = load_ohlcv_csv(csv_path)
+    full_df["ATR"] = calc_atr(full_df, atr_n)
 
     ds = dl_used.dataset
     t_list = list(ds.indices)
@@ -253,7 +242,6 @@ def run_inference(
                 raise RuntimeError(f"Batch misalignment: cursor={cursor}, B={B}")
 
             base0 = pred_batch["Close"].to_numpy(dtype=np.float64)
-            open_base = pred_batch["Open"].to_numpy(dtype=np.float64)[:, None]
             cursor += B
 
             y_hat_hl_raw = inverse_y_block_hl(y_hat_np, scalers, base0)
@@ -261,7 +249,7 @@ def run_inference(
 
             H_corr, L_corr, C_corr = enforce_ohlc_physical_constraints(
                 y_hat_hl_raw[..., 0], y_hat_hl_raw[..., 1],
-                y_hat_close_raw, open_base
+                y_hat_close_raw
             )
             all_pred_hl_blocks.append(np.stack([H_corr, L_corr], axis=-1))
             all_pred_close_blocks.append(C_corr)
@@ -296,11 +284,11 @@ def run_inference(
     else:
         print(f"[INFO] No date filter applied, using full {eval_split} split.")
 
-    atr_series_raw = calc_atr(pred_df, atr_n)
+    atr_series_raw = pred_df["ATR"].shift(1).fillna(0.0)
     atr_series_entry = atr_series_raw.copy()
 
     if cost_model == "atr_dynamic":
-        dyn_slip_raw = dynamic_slippage_bps(atr_series_raw, pred_df["Close"])
+        dyn_slip_raw = dynamic_slippage_bps(atr_series_raw, pred_df["Close"].shift(1))
         dyn_slip_bps_entry = dyn_slip_raw.copy()
         dyn_slip_bps_exit = dyn_slip_raw.copy()
     else:
