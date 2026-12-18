@@ -1,5 +1,10 @@
 # Multi-step ETF price forecasts and trading risk controls
 
+Start with [the diagnostic replication guide](DIAGNOSTICS.md) for the fixed-midpoint
+bound, feedback replay, direct baselines, Table 5 and both figures. The synthetic
+checks run without market data. Full replication requires authorized local data
+including the original SPY file, excluded from this branch snapshot.
+
 This branch builds on `revision-eaai`. Run the Python modules below from the repository root.
 The old `main.ipynb` predates the full-history model. Its outputs and the files in
 `results_revised/` are historical. They do not describe the corrected execution rules.

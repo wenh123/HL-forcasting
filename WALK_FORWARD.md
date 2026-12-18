@@ -10,6 +10,8 @@ partition. Parameters stay fixed within a test period. All folds are retrospecti
 
 ## Run from the repository root
 
+Supply authorized local inputs as described in [DIAGNOSTICS.md](DIAGNOSTICS.md). Skip the download example if snapshots are present. Automated retrieval requires appropriate permission.
+
 Use a Python environment with the packages in requirements.txt. For CUDA use
 a PyTorch build compatible with the local driver. GPU runs used Python 3.10.19,
 PyTorch 2.5.1+cu121, NumPy 2.2.6, pandas 2.3.3, scikit-learn 1.7.2 and matplotlib
@@ -40,7 +42,7 @@ p1=$!
 wait "$p0" && wait "$p1"
 ```
 
-The training archive is the repository CSV. Scoring reuses the [frozen extension
+The SPY training archive is the locally supplied CSV. Scoring reuses the [frozen extension
 reader](EXTENSION.md) for the complete 2025 series and cash distributions.
 The reader checks dates and overlapping closes against the archive. Although
 the cached snapshot contains observations through 2026-12-16, this evaluation
