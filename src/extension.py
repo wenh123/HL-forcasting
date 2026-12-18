@@ -25,7 +25,7 @@ JOBS = ([("decoder", L, s) for L in LS for s in SEEDS] +
         [(kind, 10, s) for kind in ("encdec", "itrans", "raw", "close", "unpenalized") for s in SEEDS])
 
 
-def read_daily(folder, symbol):
+def read_daily(folder, symbol, *, last_bar=LAST_BAR):
     """Read the unadjusted close field. Only use distributions in cash-flow checks."""
     payload = json.loads((folder / f"{symbol}-daily.json").read_text())
     result = payload["chart"]["result"][0]
@@ -35,21 +35,21 @@ def read_daily(folder, symbol):
         raise ValueError("USD quotes required")
     frame = pd.DataFrame(result["indicators"]["quote"][0]).rename(columns=str.title)
     frame["Date"] = pd.to_datetime(result["timestamp"], unit="s").normalize()
-    frame = frame.loc[frame.Date <= LAST_BAR].copy()
+    frame = frame.loc[frame.Date <= last_bar].copy()
     if not frame.Date.is_monotonic_increasing or frame.Date.duplicated().any():
         raise ValueError("Non-monotonic or duplicate daily observations")
-    if frame.empty or frame.Date.iloc[-1] != LAST_BAR or frame.isna().any().any():
+    if frame.empty or frame.Date.iloc[-1] != last_bar or frame.isna().any().any():
         raise ValueError("Incomplete history")
     if ((frame.Low <= 0) | (frame.Volume < 0) | (frame.High < frame[["Open", "Close"]].max(axis=1))
             | (frame.Low > frame[["Open", "Close"]].min(axis=1))).any():
         raise ValueError("Invalid prices or volumes")
-    if (frame.Date > CUTOFF).sum() != 315:
+    if last_bar == LAST_BAR and (frame.Date > CUTOFF).sum() != 315:
         raise ValueError("Expected 315 subsequent sessions")
     dividends = result.get("events", {}).get("dividends", {})
     cash = {}
     for event in dividends.values():
         date = pd.Timestamp(event["date"], unit="s").normalize()
-        if date <= LAST_BAR and date not in frame.Date.values:
+        if date <= last_bar and date not in frame.Date.values:
             raise ValueError("Distribution outside observed calendar")
         cash[date] = cash.get(date, 0.) + event["amount"]
     frame["Dividend"] = frame.Date.map(cash).fillna(0.)
