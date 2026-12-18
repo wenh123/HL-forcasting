@@ -51,9 +51,9 @@ RAW_X_COLS = ["Open", "High", "Low", "Close", "Volume"]
 
 
 # --------------------------------------------------------------------------- data
-def build_data(L, feature_mode="geometric", csv_path=config.CSV_PATH, date_splits=None):
+def build_data(L, feature_mode="geometric", csv_path=config.CSV_PATH, date_splits=None, frame=None):
     """Same steps as data.make_dataloaders(); feature_mode='raw' swaps inputs for raw OHLCV."""
-    df = load_ohlcv_csv(csv_path)
+    df = load_ohlcv_csv(csv_path) if frame is None else frame.copy()
     df = add_relative_targets(df, base_col="Close", method="ratio")
     df = df.dropna(subset=["High_rel", "Low_rel", "Close_rel"]).reset_index(drop=True)
     tr, va, te = train_val_test_split(df, 0.7, 0.15, date_splits, L + H)

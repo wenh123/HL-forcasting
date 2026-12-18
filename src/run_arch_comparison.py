@@ -63,19 +63,23 @@ def vecm_eval(A, c, p, L):
     data = build_data(L)
     o = {k: v[max(LS) - L:] for k, v in test_origins(data).items()}
     logp = np.log(data["df"][COLS].to_numpy(np.float64))
-    N = len(o["pos"])
-    hist = np.stack([logp[o["pos"] - k] for k in range(p, -1, -1)], axis=1)   # (N, p+1, 3), last = origin
+    P = vecm_paths(A, c, p, logp, o["pos"])
     assert p + 1 <= L
+    r = {"kind": "vecm", "L": L, "H": H, "seed": "deterministic"}
+    r.update(price_metrics(P[..., 0], P[..., 1], P[..., 2], o))
+    r["first_origin"] = str(pd.Timestamp(o["dates"][0]).date())
+    return r
+
+
+def vecm_paths(A, c, p, logp, positions):
+    N = len(positions)
+    hist = np.stack([logp[positions - k] for k in range(p, -1, -1)], axis=1)   # (N, p+1, 3), last = origin
     fc = np.empty((N, H, 3))
     for h in range(H):
         nxt = c[None, :] + sum(hist[:, -1 - i, :] @ A[i].T for i in range(p + 1))
         fc[:, h, :] = nxt
         hist = np.concatenate([hist[:, 1:, :], nxt[:, None, :]], axis=1)
-    P = np.exp(fc)
-    r = {"kind": "vecm", "L": L, "H": H, "seed": "deterministic"}
-    r.update(price_metrics(P[..., 0], P[..., 1], P[..., 2], o))
-    r["first_origin"] = str(pd.Timestamp(o["dates"][0]).date())
-    return r
+    return np.exp(fc)
 
 
 def plot(summ, metric, ylabel, fname):

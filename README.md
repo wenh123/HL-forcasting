@@ -1,9 +1,19 @@
-# SPY multi-step price forecasts and trading risk controls
+# Multi-step ETF price forecasts and trading risk controls
 
 This branch builds on `revision-eaai`. Run the Python modules below from the repository root.
 The old `main.ipynb` predates the full-history model. Its outputs and the files in
 `results_revised/` are historical. They do not describe the corrected execution rules.
 See [the protocol changes](REVISION_NOTES.md) before comparing results.
+
+See [the frozen extension](EXTENSION.md) for the later SPY evaluation, cross-instrument
+transfer, saved checkpoints and paired multi-seed comparisons.
+
+## Walk-forward evaluation
+
+See [the expanding-window protocol](WALK_FORWARD.md) for hard-constrained outputs,
+five-seed ensembles and majority voting in seven test periods from 2012 to 2025.
+Each of SPY, QQQ, IWM and GLD is fitted on its own history. The three additional
+ETFs share resampled dates when computing combined intervals.
 
 ## Run the study
 
